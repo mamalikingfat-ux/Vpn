@@ -1,4 +1,4 @@
-name: Build VEXORA VPN APK (API 36 + v2/v3 Signed)
+name: Build VEXORA VPN APK (API 36 + Xray + TUN2SOCKS)
 
 on:
   push:
@@ -12,10 +12,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Unzip project
+      - name: Unzip VEXORA v5 project
         run: |
-          ZIP_FILE=$(ls *.zip | head -n 1)
-          echo "Found zip: $ZIP_FILE"
+          ZIP_FILE=$(ls -t VEXORA_VPN_GitHub_Project_v5*.zip *.zip 2>/dev/null | head -n 1)
+          echo "Using zip: $ZIP_FILE"
           unzip -o "$ZIP_FILE" -x ".github/*"
           ls -la
 
@@ -31,20 +31,44 @@ jobs:
           yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
           yes | "$SDK_MGR" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Download Official Xray-core Binaries
+      - name: Download Official Xray-core Binaries (arm64-v8a & armeabi-v7a)
         run: |
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a tmp_xray
-          curl -sL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm64-v8a.zip" -o tmp_xray/arm64.zip || true
-          curl -sL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm32-v7a.zip" -o tmp_xray/arm32.zip || true
-          if [ -s tmp_xray/arm64.zip ]; then
-            unzip -qo tmp_xray/arm64.zip xray -d app/src/main/jniLibs/arm64-v8a/ || true
-            mv -f app/src/main/jniLibs/arm64-v8a/xray app/src/main/jniLibs/arm64-v8a/libxray.so || true
-          fi
-          if [ -s tmp_xray/arm32.zip ]; then
-            unzip -qo tmp_xray/arm32.zip xray -d app/src/main/jniLibs/armeabi-v7a/ || true
-            mv -f app/src/main/jniLibs/armeabi-v7a/xray app/src/main/jniLibs/armeabi-v7a/libxray.so || true
-          fi
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm64-v8a.zip" -o tmp_xray/arm64.zip || \
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-arm64-v8a.zip" -o tmp_xray/arm64.zip
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm32-v7a.zip" -o tmp_xray/arm32.zip || \
+          curl -fsSL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-arm32-v7a.zip" -o tmp_xray/arm32.zip
+          unzip -qo tmp_xray/arm64.zip xray -d app/src/main/jniLibs/arm64-v8a/
+          mv -f app/src/main/jniLibs/arm64-v8a/xray app/src/main/jniLibs/arm64-v8a/libxray.so
+          unzip -qo tmp_xray/arm32.zip xray -d app/src/main/jniLibs/armeabi-v7a/
+          mv -f app/src/main/jniLibs/armeabi-v7a/xray app/src/main/jniLibs/armeabi-v7a/libxray.so
+          chmod +x app/src/main/jniLibs/arm64-v8a/libxray.so app/src/main/jniLibs/armeabi-v7a/libxray.so
           rm -rf tmp_xray
+          test -s app/src/main/jniLibs/arm64-v8a/libxray.so
+          test -s app/src/main/jniLibs/armeabi-v7a/libxray.so
+          ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+
+      - name: Download Official hev-socks5-tunnel Android AAR
+        run: |
+          mkdir -p app/libs
+          AAR_URL=$(python3 - << 'PY'
+          import json, urllib.request
+          req = urllib.request.Request(
+              "https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest",
+              headers={"User-Agent": "VEXORA-Builder"}
+          )
+          data = json.loads(urllib.request.urlopen(req).read().decode())
+          assets = data.get("assets", [])
+          aar = [a["browser_download_url"] for a in assets if a["name"].endswith(".aar")]
+          if not aar:
+              raise SystemExit("No .aar asset found in latest release: " + str([a["name"] for a in assets]))
+          print(aar[0])
+          PY
+          )
+          echo "Downloading AAR: $AAR_URL"
+          curl -fsSL "$AAR_URL" -o app/libs/hev-socks5-tunnel.aar
+          test -s app/libs/hev-socks5-tunnel.aar
+          unzip -l app/libs/hev-socks5-tunnel.aar | head -n 40
 
       - name: Generate Release Keystore
         run: |
@@ -63,7 +87,7 @@ jobs:
       - name: Build Release APK
         run: gradle assembleRelease --no-daemon
 
-      - name: Align & Sign APK (v1 + v2 + v3)
+      - name: Align, Sign (v1 + v2 + v3) & Verify
         run: |
           APK_IN=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
@@ -76,13 +100,15 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out VEXORA_VPN_API36_v2v3.apk \
+            --out VEXORA_VPN_v5_API36_REAL.apk \
             VEXORA_VPN_aligned.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose VEXORA_VPN_API36_v2v3.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose VEXORA_VPN_v5_API36_REAL.apk
+          echo "--- Native libs inside APK ---"
+          unzip -l VEXORA_VPN_v5_API36_REAL.apk | grep "lib/"
 
       - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: VEXORA_VPN_API36_v2v3
-          path: VEXORA_VPN_API36_v2v3.apk
+          name: VEXORA_VPN_v5_API36_REAL
+          path: VEXORA_VPN_v5_API36_REAL.apk
           
