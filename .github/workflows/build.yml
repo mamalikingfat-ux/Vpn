@@ -1,0 +1,87 @@
+name: Build VEXORA VPN APK (API 36 + v2/v3 Signed)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip VEXORA project
+        run: |
+          unzip -o VEXORA_VPN_GitHub_Project.zip -x ".github/*"
+          ls -la
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36 SDK & Build-Tools
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Download Official Xray-core Binaries
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a tmp_xray
+          curl -sL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm64-v8a.zip" -o tmp_xray/arm64.zip || true
+          curl -sL "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm32-v7a.zip" -o tmp_xray/arm32.zip || true
+          if [ -s tmp_xray/arm64.zip ]; then
+            unzip -qo tmp_xray/arm64.zip xray -d app/src/main/jniLibs/arm64-v8a/ || true
+            mv -f app/src/main/jniLibs/arm64-v8a/xray app/src/main/jniLibs/arm64-v8a/libxray.so || true
+          fi
+          if [ -s tmp_xray/arm32.zip ]; then
+            unzip -qo tmp_xray/arm32.zip xray -d app/src/main/jniLibs/armeabi-v7a/ || true
+            mv -f app/src/main/jniLibs/armeabi-v7a/xray app/src/main/jniLibs/armeabi-v7a/libxray.so || true
+          fi
+          rm -rf tmp_xray
+
+      - name: Generate Release Keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore vexora-release.jks \
+            -alias vexora \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass vexora2026 -keypass vexora2026 \
+            -dname "CN=VEXORA VPN, OU=Mobile, O=VEXORA, L=Tehran, C=IR"
+
+      - name: Setup Gradle 8.10
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Align & Sign APK (v1 + v2 + v3)
+        run: |
+          APK_IN=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_IN" VEXORA_VPN_aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks vexora-release.jks \
+            --ks-pass pass:vexora2026 \
+            --key-pass pass:vexora2026 \
+            --ks-key-alias vexora \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out VEXORA_VPN_API36_v2v3.apk \
+            VEXORA_VPN_aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose VEXORA_VPN_API36_v2v3.apk
+
+      - name: Upload Signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VEXORA_VPN_API36_v2v3
+          path: VEXORA_VPN_API36_v2v3.apk
+          
