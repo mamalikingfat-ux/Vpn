@@ -49,13 +49,19 @@ jobs:
           ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
 
       - name: Download Official hev-socks5-tunnel Android AAR
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p app/libs
           AAR_URL=$(python3 - << 'PY'
-          import json, urllib.request
+          import json, os, urllib.request
+          headers = {"User-Agent": "VEXORA-Builder"}
+          token = os.environ.get("GH_TOKEN", "")
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
           req = urllib.request.Request(
               "https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest",
-              headers={"User-Agent": "VEXORA-Builder"}
+              headers=headers
           )
           data = json.loads(urllib.request.urlopen(req).read().decode())
           assets = data.get("assets", [])
