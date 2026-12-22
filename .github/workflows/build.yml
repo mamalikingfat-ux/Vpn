@@ -12,9 +12,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Unzip VEXORA v5 project
+      - name: Unzip VEXORA v7 project
         run: |
-          ZIP_FILE=$(ls -t VEXORA_VPN_GitHub_Project_v5*.zip *.zip 2>/dev/null | head -n 1)
+          ZIP_FILE=$(ls -t VEXORA_VPN_GitHub_Project_v7*.zip *.zip 2>/dev/null | head -n 1)
           echo "Using zip: $ZIP_FILE"
           unzip -o "$ZIP_FILE" -x ".github/*"
           ls -la
@@ -49,19 +49,13 @@ jobs:
           ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
 
       - name: Download Official hev-socks5-tunnel Android AAR
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p app/libs
           AAR_URL=$(python3 - << 'PY'
-          import json, os, urllib.request
-          headers = {"User-Agent": "VEXORA-Builder"}
-          token = os.environ.get("GH_TOKEN", "")
-          if token:
-              headers["Authorization"] = f"Bearer {token}"
+          import json, urllib.request
           req = urllib.request.Request(
               "https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest",
-              headers=headers
+              headers={"User-Agent": "VEXORA-Builder"}
           )
           data = json.loads(urllib.request.urlopen(req).read().decode())
           assets = data.get("assets", [])
@@ -76,14 +70,31 @@ jobs:
           test -s app/libs/hev-socks5-tunnel.aar
           unzip -l app/libs/hev-socks5-tunnel.aar | head -n 40
 
-      - name: Generate Release Keystore
+      - name: Prepare Release Keystore (Persistent Secret or RSA-4096)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
-          keytool -genkeypair -v \
-            -keystore vexora-release.jks \
-            -alias vexora \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass vexora2026 -keypass vexora2026 \
-            -dname "CN=VEXORA VPN, OU=Mobile, O=VEXORA, L=Tehran, C=IR"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using persistent release keystore from GitHub Secrets"
+            echo "$KEYSTORE_BASE64" | base64 -d > vexora-release.jks
+            echo "KS_PASS=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "KS_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "K_PASS=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_ENV"
+          else
+            echo "No secret keystore set — generating strong RSA-4096 keystore"
+            keytool -genkeypair -v \
+              -keystore vexora-release.jks \
+              -alias vexora \
+              -keyalg RSA -keysize 4096 -sigalg SHA256withRSA -validity 10000 \
+              -storepass vexora2026 -keypass vexora2026 \
+              -dname "CN=VEXORA VPN, OU=Mobile Security, O=VEXORA, L=Tehran, ST=Tehran, C=IR"
+            echo "KS_PASS=vexora2026" >> "$GITHUB_ENV"
+            echo "KS_ALIAS=vexora" >> "$GITHUB_ENV"
+            echo "K_PASS=vexora2026" >> "$GITHUB_ENV"
+          fi
 
       - name: Setup Gradle 8.10
         uses: gradle/actions/setup-gradle@v4
@@ -100,21 +111,21 @@ jobs:
           "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_IN" VEXORA_VPN_aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
             --ks vexora-release.jks \
-            --ks-pass pass:vexora2026 \
-            --key-pass pass:vexora2026 \
-            --ks-key-alias vexora \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$K_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out VEXORA_VPN_v5_API36_REAL.apk \
+            --out VEXORA_VPN_v7_API36_REAL.apk \
             VEXORA_VPN_aligned.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose VEXORA_VPN_v5_API36_REAL.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs VEXORA_VPN_v7_API36_REAL.apk
           echo "--- Native libs inside APK ---"
-          unzip -l VEXORA_VPN_v5_API36_REAL.apk | grep "lib/"
+          unzip -l VEXORA_VPN_v7_API36_REAL.apk | grep "lib/"
 
       - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: VEXORA_VPN_v5_API36_REAL
-          path: VEXORA_VPN_v5_API36_REAL.apk
+          name: VEXORA_VPN_v7_API36_REAL
+          path: VEXORA_VPN_v7_API36_REAL.apk
           
